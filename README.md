@@ -19,9 +19,11 @@ if (!logEntry.user.authorized) return res.status(403).send(logEntry.user.issue);
 await mongoLogger.writeLogObj(logEntry, dbClient.get(), process.env.DB_NAME, process.env.COL_LOGS);
 ```
 
-API keys are read from `req.body.key` and verified against hashed entries in the MongoDB `keys` collection, with the existing environment checks. Legacy keyless allowed-origin access is retained. Configure `DB_NAME`, `api_env`, and `ALLOWED_ORIGINS` as before.
+API keys are read from `req.body.key` and verified against hashed entries in the MongoDB `keys` collection, with the existing environment checks. Configure `DB_NAME`, `api_env`, and `ALLOWED_ORIGINS` as before.
 
-**Existing legacy behavior:** `writeLogObj()` replaces authorized API keys before logging but retains an unrecognized key for diagnostic logging. Treat that as sensitive data and restrict log access. This behavior is unchanged by the optional KeyProve integration.
+When `allowOriginKeyless` is enabled and the request's origin is on `ALLOWED_ORIGINS` in a supported environment (`dev`, `test`, or `prod`), that request is authorized without hashing or looking up an API key, even if a key was supplied. Otherwise, if a key is supplied, normal API-key verification is performed. `allowOriginKeyless: false` enforces credential verification regardless of origin. `Origin` is a client-controlled header and must not be treated as reliable authentication for sensitive routes.
+
+**Logging:** `writeLogObj()` redacts API keys for authorized requests and for rejected requests where a valid key might have been supplied (including environment denials and database errors). It retains a submitted key only when an actual MongoDB key lookup completes and returns no matching record (`user.apiKeyLookup === 'not_found'`), for diagnostics. Invalid keys may still contain sensitive data; restrict log access and retention. Logging does not modify the original request body.
 
 ## KeyProve integration
 

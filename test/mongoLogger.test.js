@@ -78,7 +78,7 @@ test('createLogEntryObj authorizes a valid API key with bcrypt 6', async () => {
     };
 
     const logEntry = await mongoLogger.createLogEntryObj(
-        createRequest({ key: `${salt}:${text}` }),
+        createRequest({ key: `${salt}:${text}` }, 'https://unallowed.example'),
         dbClient,
         'test-route'
     );
@@ -96,7 +96,7 @@ test('createLogEntryObj rejects an API key that is not in MongoDB', async () => 
     const dbClient = createDbClient();
 
     const logEntry = await mongoLogger.createLogEntryObj(
-        createRequest({ key: `${salt}:${text}` }),
+        createRequest({ key: `${salt}:${text}` }, 'https://unallowed.example'),
         dbClient,
         'test-route'
     );
@@ -174,10 +174,10 @@ test('writeLogObj removes an authorized API key before inserting the log', async
     );
 });
 
-test('writeLogObj preserves an unrecognized API key for diagnostic logging', async () => {
+test('writeLogObj preserves a key only when a completed database lookup found no match', async () => {
     let insertedDocument;
     const logEntry = {
-        user: { authorized: false },
+        user: { authorized: false, issue: "key didn't match", apiKeyLookup: 'not_found' },
         request: { body: { key: 'unrecognized-key' } }
     };
 
@@ -199,4 +199,100 @@ test('writeLogObj preserves an unrecognized API key for diagnostic logging', asy
     }
 
     assert.equal(insertedDocument.request.body.key, 'unrecognized-key');
+});
+
+
+test('allowed-origin keyless entry skips hashing and database lookup even when key is provided', async () => {
+    const originalLog = console.log;
+    let lookups = 0;
+    const dbClient = {
+        db() {
+            lookups++;
+            throw new Error('allowed-origin path must not reach the database');
+        }
+    };
+    console.log = () => { throw new Error('allowed-origin path must not attempt a bcrypt hash'); };
+    try {
+        const logEntry = await mongoLogger.createLogEntryObj(
+            createRequest({ key: 'not-even-a-valid-bcrypt-key' }, 'https://allowed.example'),
+            dbClient, 'test-route');
+        assert.equal(logEntry.user.authorized, true);
+        assert.equal(logEntry.user.keylessEntry, true);
+        assert.equal(lookups, 0);
+    } finally {
+        console.log = originalLog;
+    }
+});
+
+test('disabling keyless access still validates a key even for an allowed origin', async () => {
+    const text = 'key-check-required';
+    const salt = await bcrypt.genSalt(4);
+    const key = `${salt}:${text}`;
+    let lookups = 0;
+    const dbClient = createDbClient({ keyResult: { user: 'Allowed User', environments: ['test'] } });
+    const originalDb = dbClient.db.bind(dbClient);
+    dbClient.db = (...args) => {
+        const db = originalDb(...args);
+        const originalCollection = db.collection;
+        db.collection = (name) => {
+            const col = originalCollection(name);
+            if (name === 'keys') {
+                const find = col.findOne;
+                col.findOne = async (...findArgs) => { lookups++; return find(...findArgs); };
+            }
+            return col;
+        };
+        return db;
+    };
+    const logEntry = await mongoLogger.createLogEntryObj(
+        createRequest({ key }, 'https://allowed.example'), dbClient, 'test-route',
+        { allowOriginKeyless: false });
+    assert.equal(logEntry.user.authorized, true);
+    assert.equal(logEntry.user.name, 'Allowed User');
+    assert.equal(lookups, 1);
+});
+
+test('writeLogObj redacts unauthorized keys unless lookup confirms a mismatch', async () => {
+    const cases = [
+        { user: { authorized: false, issue: 'environment didn\'t match.' }, label: 'valid key denied for environment' },
+        { user: { authorized: false, issue: 'no key provided. origin not recognized' }, label: 'origin denied' },
+        { user: { authorized: false, issue: 'db unavailable' }, label: 'database error' },
+        { user: { authorized: false, authMethod: 'keyprove', issue: 'KeyProve verification failed.' }, label: 'bad signature' },
+        { user: { authorized: true, keylessEntry: true }, label: 'keyless authorized' },
+        { user: { authorized: true }, label: 'authorized key' },
+    ];
+    for (const {user, label} of cases) {
+        let stored;
+        const originalBody = { key: 'potentially-valid-secret', payload: label };
+        const logEntry = { user, request: { body: originalBody } };
+        const originalLog = console.log;
+        console.log = () => {};
+        try {
+            await mongoLogger.writeLogObj(logEntry, createDbClient({ onInsert: d => { stored = d; } }), 'test-db', 'logs');
+        } finally {
+            console.log = originalLog;
+        }
+        assert.notEqual(stored.request.body.key, originalBody.key, label);
+        assert.equal(stored.request.body.payload, label);
+        assert.equal(originalBody.key, 'potentially-valid-secret', 'logging must not mutate original req.body');
+    }
+});
+
+test('unknown key lookup is flagged and its raw value is available for diagnostic logs', async () => {
+    const salt = await bcrypt.genSalt(4);
+    const key = `${salt}:definitely-not-registered`;
+    const dbClient = createDbClient();
+    const entry = await mongoLogger.createLogEntryObj(
+        createRequest({ key }, 'https://unknown.example'), dbClient, 'test-route');
+    assert.equal(entry.user.authorized, false);
+    assert.equal(entry.user.apiKeyLookup, 'not_found');
+    let stored;
+    const originalLog = console.log;
+    console.log = () => {};
+    try {
+        await mongoLogger.writeLogObj(entry, createDbClient({ onInsert: d => { stored = d; } }), 'test-db', 'logs');
+    } finally {
+        console.log = originalLog;
+    }
+    assert.equal(stored.request.body.key, key);
 });

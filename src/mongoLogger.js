@@ -29,6 +29,16 @@ function getRequestIP(req) {
 async function getUserFromKey(dbClient, key, origin, allowOriginKeyless = true) {
     const userDoc = { "name": "unknown", "authorized": false, "api_env": process.env.api_env };
     try {
+        // An explicitly allowed origin can use keyless access without
+        // performing a password hash or a database lookup, even if a key
+        // happens to be present in the request.
+        const supportsKeyless = ['dev', 'test', 'prod'].includes(userDoc.api_env);
+        if (allowOriginKeyless && supportsKeyless && origin && allowedOrigins.includes(origin)) {
+            userDoc.authorized = true;
+            userDoc.keylessEntry = true;
+            return userDoc;
+        }
+
         const hashedKey = await getHashedKey(key);
         if (hashedKey) {
             const result = await dbClient.db(process.env.DB_NAME).collection('keys').findOne({ key: hashedKey });
@@ -48,17 +58,14 @@ async function getUserFromKey(dbClient, key, origin, allowOriginKeyless = true) 
                     } else { userDoc.issue = "environment didn't match."; }
                 } else { userDoc.issue = "environment not specified."; }
             } else {
+                // A successful database lookup with no match is the only
+                // case where we know the supplied key did not match a record.
                 userDoc.issue = "key didn't match";
+                userDoc.apiKeyLookup = 'not_found';
             }
         } else {
-            if (allowOriginKeyless && (userDoc.api_env == 'dev' || userDoc.api_env == 'test' || userDoc.api_env == 'prod')) {
-                if (origin && allowedOrigins.includes(origin)) {
-                    userDoc.authorized = true;
-                    userDoc.keylessEntry = true;
-                }
-                else {
-                    userDoc.issue = "no key provided. origin not recognized: " + origin;
-                }
+            if (allowOriginKeyless && supportsKeyless) {
+                userDoc.issue = "no key provided. origin not recognized: " + origin;
             } else {
                 userDoc.issue = allowOriginKeyless ? 'environment does not support keyless access.' : 'keyless access disabled for this route.';
             }
@@ -153,12 +160,24 @@ async function createLogEntryObj(req, dbClient, route, options = req.keyproveAut
 async function writeLogObj(logEntry, dbClient, dbName, colName) {
     try {
         if (logEntry) {
-            if (logEntry.user.authorized) {
-                logEntry.request.body.key = 'API key removed for logging purposes. The key was not stored in the database.';
-            } else {
-                // console.log('let the key be visible if we don't know the user');
+            // Keep an entered key only after a completed key lookup proved
+            // that no registered key matched. In every other case (including
+            // an authorized origin, a valid key denied for its environment,
+            // or a database error) redact it before writing the log.
+            // Copy the document so logging never changes req.body in-place.
+            const retainInvalidKey = logEntry.user?.apiKeyLookup === 'not_found' &&
+                logEntry.user.authorized === false;
+            const request = logEntry.request || {};
+            const body = request.body;
+            let loggedBody = body;
+            if (body && typeof body === 'object' && !Array.isArray(body)) {
+                loggedBody = { ...body };
+                if (Object.prototype.hasOwnProperty.call(loggedBody, 'key') && !retainInvalidKey) {
+                    loggedBody.key = 'API key removed for logging purposes. The key was not stored in the database.';
+                }
             }
-            const result = await dbClient.db(dbName).collection(colName).insertOne(logEntry);
+            const safeLogEntry = { ...logEntry, request: { ...request, body: loggedBody } };
+            const result = await dbClient.db(dbName).collection(colName).insertOne(safeLogEntry);
             console.log(`New req logged with the following id: ${result.insertedId}`);
         }
     } catch (err) {

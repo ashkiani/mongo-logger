@@ -88,3 +88,12 @@ test('malformed signature cannot fall back without explicit policy', async () =>
   assert.equal((await logger.createLogEntryObj(request, dummyDb, 'private', {
     ...opts, invalidSignatureFallback: 'legacy', allowOriginKeyless: true })).user.authorized, true);
 });
+
+
+test('both mode keeps allowed-origin keyless entry ahead of incorrect API keys', async () => {
+  const entry = await logger.createLogEntryObj(req({ key: 'invalid-key' }), dummyDb, 'private', {
+    authMode: 'both', allowOriginKeyless: true });
+  assert.equal(entry.user.authorized, true);
+  assert.equal(entry.user.keylessEntry, true);
+  assert.equal(entry.user.apiKeyLookup, undefined);
+});
