@@ -1,7 +1,7 @@
 {
   "name": "@ashkiani/mongo-logger",
-  "version": "1.0.1",
-  "description": "Reusable request logger and API key authorizer using MongoDB for Node projects.",
+  "version": "1.1.0",
+  "description": "Reusable MongoDB request logger with optional API-key and KeyProve authentication.",
   "main": "index.js",
   "scripts": {
     "test": "node --test",
@@ -27,6 +27,13 @@
   "homepage": "https://github.com/ashkiani/mongo-logger#readme",
   "dependencies": {
     "@ashkiani/mongo-client": "^1.0.1",
-    "bcrypt": "^6.0.0"
-  }
+    "bcrypt": "^6.0.0",
+    "@ashkiani/keyprove": "^1.0.0"
+  },
+  "files": [
+    "index.js",
+    "src/",
+    "README.md",
+    "LICENSE"
+  ]
 }

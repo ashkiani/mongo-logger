@@ -26,7 +26,7 @@ function getRequestIP(req) {
     return ip_txt;
 }
 
-async function getUserFromKey(dbClient, key, origin) {
+async function getUserFromKey(dbClient, key, origin, allowOriginKeyless = true) {
     const userDoc = { "name": "unknown", "authorized": false, "api_env": process.env.api_env };
     try {
         const hashedKey = await getHashedKey(key);
@@ -51,7 +51,7 @@ async function getUserFromKey(dbClient, key, origin) {
                 userDoc.issue = "key didn't match";
             }
         } else {
-            if (userDoc.api_env == 'dev' || userDoc.api_env == 'test' || userDoc.api_env == 'prod') {
+            if (allowOriginKeyless && (userDoc.api_env == 'dev' || userDoc.api_env == 'test' || userDoc.api_env == 'prod')) {
                 if (origin && allowedOrigins.includes(origin)) {
                     userDoc.authorized = true;
                     userDoc.keylessEntry = true;
@@ -60,7 +60,7 @@ async function getUserFromKey(dbClient, key, origin) {
                     userDoc.issue = "no key provided. origin not recognized: " + origin;
                 }
             } else {
-                userDoc.issue = "environment does not support keyless access.";
+                userDoc.issue = allowOriginKeyless ? 'environment does not support keyless access.' : 'keyless access disabled for this route.';
             }
         }
     } catch (err) {
@@ -70,16 +70,84 @@ async function getUserFromKey(dbClient, key, origin) {
     return userDoc;
 }
 
-async function createLogEntryObj(req, dbClient, route) {
-    const inputKey = req.body.key;
-    const user = await getUserFromKey(dbClient, inputKey, req.headers.origin);
-    return {
-        route: route,
-        user: user,
-        ip: getRequestIP(req),
-        request: { "body": req.body, "headers": req.headers },
-        req_time: new Date()
+/**
+ * KeyProve is loaded only for applications that select it; legacy callers need
+ * no KeyProve installation. The returned instance owns enrollment and replay
+ * verification, but the application supplies persistence and HTTP transport.
+ */
+async function createKeyproveAuth(options) {
+    let imported;
+    try {
+        imported = await import('@ashkiani/keyprove/server');
+    } catch (error) {
+        if (error.code === 'ERR_MODULE_NOT_FOUND') {
+            throw new Error('KeyProve mode requires installing @ashkiani/keyprove@^1.0.0', { cause: error });
+        }
+        throw error;
     }
+    return imported.createKeyprove(options);
+}
+
+function hasSignatureHeaders(req) {
+    return !!(req.headers?.signature || req.headers?.['signature-input'] ||
+        req.rawHeaders?.some((name, i) => i % 2 === 0 &&
+            ['signature', 'signature-input'].includes(String(name).toLowerCase())));
+}
+
+/**
+ * Optional fourth parameter:
+ *   authMode: 'legacy' (default), 'both', or 'keyprove'
+ *   allowOriginKeyless: whether legacy origin-based keyless access is permitted
+ *   invalidSignatureFallback: 'reject' (default) or 'legacy' (only in 'both')
+ *   keyprove: createKeyproveAuth() instance
+ *   targetUri: full, trusted external request URL (never raw Host/X-Forwarded-Host)
+ *   rawBody: exact bytes received, captured before JSON parsing
+ *
+ * Authentication and authorization are distinct. A valid KeyProve signature
+ * only grants access if the application's environment/permissions allow it.
+ */
+async function createLogEntryObj(req, dbClient, route, options = req.keyproveAuthOptions || {}) {
+    const { authMode = 'legacy', allowOriginKeyless = true,
+        invalidSignatureFallback = 'reject', keyprove, targetUri, rawBody } = options;
+    if (!['legacy', 'both', 'keyprove'].includes(authMode)) throw new TypeError('Invalid authMode');
+    if (typeof allowOriginKeyless !== 'boolean') throw new TypeError('allowOriginKeyless must be boolean');
+    if (!['reject', 'legacy'].includes(invalidSignatureFallback)) throw new TypeError('Invalid invalidSignatureFallback');
+    let user;
+    const signaturePresent = hasSignatureHeaders(req);
+    if (authMode !== 'legacy' && signaturePresent) {
+        if (!keyprove || typeof keyprove.verifyRequest !== 'function' || typeof targetUri !== 'string' ||
+            !Buffer.isBuffer(rawBody)) throw new TypeError('KeyProve verification requires keyprove, trusted targetUri and rawBody');
+        try {
+            const identity = await keyprove.verifyRequest({ method: req.method, targetUri,
+                headers: req.headers, rawHeaders: req.rawHeaders, rawBody });
+            // 'record' comes from the application's storage callback; do not
+            // trust client-supplied email/name/permissions in the HTTP request.
+            const record = identity.record || {};
+            const environments = record.environments;
+            const allowed = !Array.isArray(environments) ||
+                environments.includes('*') || environments.includes(process.env.api_env);
+            user = { name: record.name || identity.subject || 'unknown',
+                subject: identity.subject, keyId: identity.keyId, authenticated: true,
+                authMethod: 'keyprove', authorized: allowed, api_env: process.env.api_env };
+            if (!allowed) user.issue = "environment didn't match.";
+        } catch (error) {
+            if (authMode === 'both' && invalidSignatureFallback === 'legacy') {
+                user = await getUserFromKey(dbClient, req.body?.key, req.headers?.origin, allowOriginKeyless);
+            } else {
+                user = { name: 'unknown', authorized: false, authenticated: false,
+                    authMethod: 'keyprove', api_env: process.env.api_env,
+                    issue: 'KeyProve verification failed.' };
+            }
+        }
+    } else if (authMode === 'keyprove') {
+        user = { name: 'unknown', authorized: false, authenticated: false,
+            authMethod: 'keyprove', api_env: process.env.api_env, issue: 'KeyProve signature required.' };
+    } else {
+        user = await getUserFromKey(dbClient, req.body?.key, req.headers?.origin, allowOriginKeyless);
+        if (authMode !== 'legacy') user.authMethod = user.keylessEntry ? 'origin' : req.body?.key ? 'api-key' : 'none';
+    }
+    return { route, user, ip: getRequestIP(req),
+        request: { body: req.body, headers: req.headers }, req_time: new Date() };
 }
 
 async function writeLogObj(logEntry, dbClient, dbName, colName) {
@@ -101,5 +169,6 @@ async function writeLogObj(logEntry, dbClient, dbName, colName) {
 
 module.exports = {
     createLogEntryObj,
+    createKeyproveAuth,
     writeLogObj
 };
