@@ -1,4 +1,7 @@
 const bcrypt = require('bcrypt');
+const { compactLogEntry } = require('./logCompaction');
+const { makeAdminAuditRecord, adminAuditMiddleware } = require('./keyproveAdminAudit');
+const { createMongoKeyproveStorage, invitationTtlMsFromEnv } = require('./keyproveStorage');
 const allowedOrigins = process.env.ALLOWED_ORIGINS ? process.env.ALLOWED_ORIGINS.split(',') : [];
 async function getHashedKey(key) {
     let hash;
@@ -78,8 +81,8 @@ async function getUserFromKey(dbClient, key, origin, allowOriginKeyless = true) 
 }
 
 /**
- * KeyProve is loaded only for applications that select it; legacy callers need
- * no KeyProve installation. The returned instance owns enrollment and replay
+ * KeyProve is installed as a regular dependency but is initialized only for
+ * applications that enable it. The returned instance owns enrollment and replay
  * verification, but the application supplies persistence and HTTP transport.
  */
 async function createKeyproveAuth(options) {
@@ -87,9 +90,6 @@ async function createKeyproveAuth(options) {
     try {
         imported = await import('@ashkiani/keyprove/server');
     } catch (error) {
-        if (error.code === 'ERR_MODULE_NOT_FOUND') {
-            throw new Error('KeyProve mode requires installing @ashkiani/keyprove@^1.0.0', { cause: error });
-        }
         throw error;
     }
     return imported.createKeyprove(options);
@@ -189,5 +189,10 @@ async function writeLogObj(logEntry, dbClient, dbName, colName) {
 module.exports = {
     createLogEntryObj,
     createKeyproveAuth,
-    writeLogObj
+    writeLogObj,
+    compactLogEntry,
+    makeAdminAuditRecord,
+    adminAuditMiddleware,
+    createMongoKeyproveStorage,
+    invitationTtlMsFromEnv
 };

@@ -1,6 +1,6 @@
 {
   "name": "@ashkiani/mongo-logger",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Reusable MongoDB request logger with optional API-key and KeyProve authentication.",
   "main": "index.js",
   "scripts": {

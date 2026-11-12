@@ -27,7 +27,7 @@ When `allowOriginKeyless` is enabled and the request's origin is on `ALLOWED_ORI
 
 ## KeyProve integration
 
-The application provides storage callbacks, its trusted externally visible request URL, and the exact raw request-body bytes. Mongo-logger uses `@ashkiani/keyprove/server` internally and returns the KeyProve workflow instance.
+The application provides storage callbacks (or uses the MongoDB adapter below), its trusted externally visible request URL, and the exact raw request-body bytes. Mongo-logger uses `@ashkiani/keyprove/server` internally and returns the KeyProve workflow instance.
 
 ```js
 const keyprove = await mongoLogger.createKeyproveAuth({
@@ -67,9 +67,55 @@ const result = await keyprove.handle('challenge', {
 });
 ```
 
-The host selects the route and maps it to KeyProve's `admin-invite`, `registration-start`, `registration-finish`, `challenge`, page, and asset actions. KeyProve uses your storage callbacks; mongo-logger never needs a database connection for KeyProve itself.
+The host selects the route and maps it to KeyProve's `admin-invite`, `registration-start`, `registration-finish`, `challenge`, page, and asset actions. KeyProve itself remains database-independent; the application may choose Mongo Logger's optional MongoDB storage adapter.
 
 `storage.consume(type, id)` **must be atomic across all server instances**, and `storage.save` must enforce unique IDs. In-memory KeyProve storage is appropriate only for a single-process demonstration. See [KeyProve](https://github.com/ashkiani/keyprove) for the full workflow.
+
+## Reusable MongoDB storage and expiration (v1.2.0)
+
+Applications can reuse the existing legacy `keys` collection for KeyProve records:
+
+```js
+const storage = mongoLogger.createMongoKeyproveStorage(dbClient.db(process.env.DB_NAME), {
+  collectionName: process.env.COL_KEYS || 'keys'
+});
+const keyprove = await mongoLogger.createKeyproveAuth({
+  adminToken: process.env.KEYPROVE_ADMIN_TOKEN,
+  invitationTtlMs: mongoLogger.invitationTtlMsFromEnv(),
+  storage
+});
+```
+
+Records use prefixed string `_id` values (e.g. `invitation:...`, `publicKey:...`) distinct from legacy API keys. Records also contain native MongoDB `createdAtDate` and optional `expiresAtDate` fields for Atlas display. The unchanged `value` object retains numeric timestamps for KeyProve. `consume` uses MongoDB's atomic `findOneAndDelete`, which requires **remove** permission on the collection. No TTL deletion index is added; old records are not migrated. `COL_KEYS` is optional and defaults to `keys`. Note that the **legacy API-key lookup still uses `keys`**.
+
+`invitationTtlMsFromEnv()` reads `KEYPROVE_INVITATION_TTL_HOURS` (24 hours by default, from 1 second up to 720 hours; fractions accepted) and rejects invalid values. Expiration only affects newly issued invitations.
+
+## Reusable response compaction and admin audit (v1.2.0)
+
+`compactLogEntry(logEntry, { maxResponseBytes })` limits logged `response.data` to a 20-character serialized preview when it exceeds the limit, annotating `response.truncation` with a reason and size. It does not change the original log entry or client response. The default is 8192 bytes; `LOG_RESPONSE_MAX_BYTES` overrides it. **Call this helper explicitly** before `writeLogObj` when desired; existing logger callers are not automatically truncated.
+
+```js
+await mongoLogger.writeLogObj(mongoLogger.compactLogEntry(logEntry),
+  dbClient, process.env.DB_NAME, process.env.COL_LOGS);
+```
+
+`adminAuditMiddleware({ action, path, writeLog })` is an Express-compatible callback middleware that logs an admin page view or invitation attempt after the response completes. Use `action: 'admin_page_view'` or `action: 'invitation_attempt'`. The `writeLog` callback can call `writeLogObj`. Audit entries record status, outcome, duration, user agent, remote address, and an unverified forwarded-IP hint; invitation attempts include target email. **No admin secret, invitation token, request body, or response body is logged.** `makeAdminAuditRecord` is also exported for tests or custom transports.
+
+## Environment variables
+
+The *application*, not this package, chooses whether to enable KeyProve and how to mount its routes. These variables are used by the library or by its shared helpers:
+
+| Variable | Purpose |
+|---|---|
+| `DB_NAME` | Database for legacy API-key lookups and storage supplied by the host |
+| `api_env` | Environment used for existing key authorization |
+| `ALLOWED_ORIGINS` | Comma-separated origins for legacy keyless access (only where enabled) |
+| `COL_KEYS` | Optional name passed by the host to `createMongoKeyproveStorage`; default `keys` |
+| `KEYPROVE_ADMIN_TOKEN` | Host passes secret to `createKeyproveAuth` for invitation authorization |
+| `KEYPROVE_INVITATION_TTL_HOURS` | Optional invitation lifetime; default `24` |
+| `LOG_RESPONSE_MAX_BYTES` | Optional log response-size limit; default `8192` when calling `compactLogEntry` |
+
+The host must also configure its database connection, trusted public API origin, and log destination as appropriate. **The package does not read an application's `KEYPROVE_ENABLED` flag or `KEYPROVE_PUBLIC_ORIGIN` automatically.**
 
 ## Logging
 
