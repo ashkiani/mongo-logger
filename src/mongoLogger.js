@@ -29,7 +29,7 @@ function getRequestIP(req) {
     return ip_txt;
 }
 
-async function getUserFromKey(dbClient, key, origin, allowOriginKeyless = true) {
+async function getUserFromKey(dbClient, key, origin, allowOriginKeyless = false) {
     const userDoc = { "name": "unknown", "authorized": false, "api_env": process.env.api_env };
     try {
         // An explicitly allowed origin can use keyless access without
@@ -104,7 +104,7 @@ function hasSignatureHeaders(req) {
 /**
  * Optional fourth parameter:
  *   authMode: 'legacy' (default), 'both', or 'keyprove'
- *   allowOriginKeyless: whether legacy origin-based keyless access is permitted
+ *   allowOriginKeyless: whether legacy origin-based keyless access is permitted (default false)
  *   invalidSignatureFallback: 'reject' (default) or 'legacy' (only in 'both')
  *   keyprove: createKeyproveAuth() instance
  *   targetUri: full, trusted external request URL (never raw Host/X-Forwarded-Host)
@@ -114,7 +114,7 @@ function hasSignatureHeaders(req) {
  * only grants access if the application's environment/permissions allow it.
  */
 async function createLogEntryObj(req, dbClient, route, options = req.keyproveAuthOptions || {}) {
-    const { authMode = 'legacy', allowOriginKeyless = true,
+    const { authMode = 'legacy', allowOriginKeyless = false,
         invalidSignatureFallback = 'reject', keyprove, targetUri, rawBody } = options;
     if (!['legacy', 'both', 'keyprove'].includes(authMode)) throw new TypeError('Invalid authMode');
     if (typeof allowOriginKeyless !== 'boolean') throw new TypeError('allowOriginKeyless must be boolean');

@@ -105,11 +105,12 @@ test('createLogEntryObj rejects an API key that is not in MongoDB', async () => 
     assert.equal(logEntry.user.issue, "key didn't match");
 });
 
-test('createLogEntryObj allows keyless access from a configured origin', async () => {
+test('createLogEntryObj allows keyless access from a configured origin only when opted in', async () => {
     const logEntry = await mongoLogger.createLogEntryObj(
         createRequest({}, 'https://allowed.example'),
         createDbClient(),
-        'test-route'
+        'test-route',
+        { allowOriginKeyless: true }
     );
 
     assert.equal(logEntry.user.authorized, true);
@@ -120,7 +121,8 @@ test('createLogEntryObj rejects keyless access from an unknown origin', async ()
     const logEntry = await mongoLogger.createLogEntryObj(
         createRequest({}, 'https://unknown.example'),
         createDbClient(),
-        'test-route'
+        'test-route',
+        { allowOriginKeyless: true }
     );
 
     assert.equal(logEntry.user.authorized, false);
@@ -215,7 +217,7 @@ test('allowed-origin keyless entry skips hashing and database lookup even when k
     try {
         const logEntry = await mongoLogger.createLogEntryObj(
             createRequest({ key: 'not-even-a-valid-bcrypt-key' }, 'https://allowed.example'),
-            dbClient, 'test-route');
+            dbClient, 'test-route', { allowOriginKeyless: true });
         assert.equal(logEntry.user.authorized, true);
         assert.equal(logEntry.user.keylessEntry, true);
         assert.equal(lookups, 0);
@@ -296,3 +298,22 @@ test('unknown key lookup is flagged and its raw value is available for diagnosti
     }
     assert.equal(stored.request.body.key, key);
 });
+
+
+test('default denies origin-keyless access even when the origin is allowlisted', async () => {
+    const logEntry = await mongoLogger.createLogEntryObj(
+        createRequest({}, 'https://allowed.example'), createDbClient(), 'test-route');
+    assert.equal(logEntry.user.authorized, false);
+    assert.notEqual(logEntry.user.keylessEntry, true);
+    assert.equal(logEntry.user.issue, 'keyless access disabled for this route.');
+});
+
+test('default checks a supplied API key despite allowlisted origin', async () => {
+    const salt = await bcrypt.genSalt(4);
+    const key = `${salt}:unregistered-key`;
+    const logEntry = await mongoLogger.createLogEntryObj(
+        createRequest({ key }, 'https://allowed.example'), createDbClient(), 'test-route');
+    assert.equal(logEntry.user.authorized, false);
+    assert.notEqual(logEntry.user.keylessEntry, true);
+    assert.equal(logEntry.user.apiKeyLookup, 'not_found');
+});

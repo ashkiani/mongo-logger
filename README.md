@@ -10,7 +10,7 @@ npm install @ashkiani/mongo-logger
 
 KeyProve is included automatically as a regular dependency of `@ashkiani/mongo-logger`. No separate installation step is required. The existing API-key authentication remains the default; KeyProve is loaded only when `createKeyproveAuth()` is called.
 
-## Existing API (unchanged)
+## Existing API (unchanged function signatures)
 
 ```js
 const mongoLogger = require('@ashkiani/mongo-logger');
@@ -19,9 +19,9 @@ if (!logEntry.user.authorized) return res.status(403).send(logEntry.user.issue);
 await mongoLogger.writeLogObj(logEntry, dbClient.get(), process.env.DB_NAME, process.env.COL_LOGS);
 ```
 
-API keys are read from `req.body.key` and verified against hashed entries in the MongoDB `keys` collection, with the existing environment checks. Configure `DB_NAME`, `api_env`, and `ALLOWED_ORIGINS` as before.
+API keys are read from `req.body.key` and verified against hashed entries in the MongoDB `keys` collection, with the existing environment checks. Configure `DB_NAME` and `api_env` as before. Set `ALLOWED_ORIGINS` only if an application explicitly enables origin-keyless access.
 
-When `allowOriginKeyless` is enabled and the request's origin is on `ALLOWED_ORIGINS` in a supported environment (`dev`, `test`, or `prod`), that request is authorized without hashing or looking up an API key, even if a key was supplied. Otherwise, if a key is supplied, normal API-key verification is performed. `allowOriginKeyless: false` enforces credential verification regardless of origin. `Origin` is a client-controlled header and must not be treated as reliable authentication for sensitive routes.
+By default, keyless access is **disabled**. Applications that deliberately permit it must pass `{ allowOriginKeyless: true }` to `createLogEntryObj()`. When `allowOriginKeyless` is enabled and the request's origin is on `ALLOWED_ORIGINS` in a supported environment (`dev`, `test`, or `prod`), that request is authorized without hashing or looking up an API key, even if a key was supplied. Otherwise, if a key is supplied, normal API-key verification is performed. `allowOriginKeyless: false` enforces credential verification regardless of origin. `Origin` is a client-controlled header and must not be treated as reliable authentication for sensitive routes.
 
 **Logging:** `writeLogObj()` redacts API keys for authorized requests and for rejected requests where a valid key might have been supplied (including environment denials and database errors). It retains a submitted key only when an actual MongoDB key lookup completes and returns no matching record (`user.apiKeyLookup === 'not_found'`), for diagnostics. Invalid keys may still contain sensitive data; restrict log access and retention. Logging does not modify the original request body.
 
@@ -41,7 +41,7 @@ const logEntry = await mongoLogger.createLogEntryObj(req, dbClient.get(), '/some
   keyprove,
   targetUri: 'https://api.example.com' + req.originalUrl,
   rawBody: req.rawBody ?? Buffer.alloc(0),
-  allowOriginKeyless: true,
+  allowOriginKeyless: false, // default; explicitly opt in only if required
   invalidSignatureFallback: 'reject'
 });
 ```
@@ -50,10 +50,10 @@ const logEntry = await mongoLogger.createLogEntryObj(req, dbClient.get(), '/some
 
 | Option | Meaning |
 |---|---|
-| `authMode: 'legacy'` (default) | Existing API-key and allowed-origin behavior |
+| `authMode: 'legacy'` (default) | API-key authentication; allowed-origin keyless access only if explicitly enabled |
 | `authMode: 'both'` | Accept signed requests and legacy authentication per the settings below |
 | `authMode: 'keyprove'` | Only valid KeyProve signatures authenticate |
-| `allowOriginKeyless` (default `true`) | Retain or disable existing allowed-origin keyless behavior when checking legacy credentials |
+| `allowOriginKeyless` (default `false`) | Explicitly opt into allowed-origin keyless access; when `true`, an allowlisted origin bypasses key lookup even if a key is supplied |
 | `invalidSignatureFallback` (default `'reject'`) | In `both` mode, either reject invalid supplied signatures, or explicitly set `'legacy'` to try the legacy method |
 
 If a valid signature is supplied, the stored public key and its associated account supply the identity. The result includes `user.authorized`, `user.authenticated`, `user.authMethod`, `user.subject`, and `user.keyId`. Stored `environments` permissions, if present, are checked against `api_env`. **Public-key registration requires administrator authorization; it must not be granted by possession of an Origin header.**
