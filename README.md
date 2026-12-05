@@ -71,6 +71,40 @@ The host selects the route and maps it to KeyProve's `admin-invite`, `registrati
 
 `storage.consume(type, id)` **must be atomic across all server instances**, and `storage.save` must enforce unique IDs. In-memory KeyProve storage is appropriate only for a single-process demonstration. See [KeyProve](https://github.com/ashkiani/keyprove) for the full workflow.
 
+## Post-quantum authentication (v1.3.0)
+
+Mongo Logger uses KeyProve 1.1.0 or newer (within the 1.x series). Existing configurations still default to ECDSA P-256 for KeyProve, and `authMode: 'legacy'` remains the Mongo Logger default. No database migration or new storage adapter is required for ML-DSA.
+
+To require post-quantum signatures, configure KeyProve with one of `ml-dsa-44`, `ml-dsa-65` or `ml-dsa-87`:
+
+```js
+const keyprove = await mongoLogger.createKeyproveAuth({
+  storage,
+  adminToken: process.env.KEYPROVE_ADMIN_TOKEN,
+  expectedOrigin: 'https://api.example.com',
+  algorithm: 'ml-dsa-65'
+});
+```
+
+Alternatively, specify an ordered list instead of `algorithm`:
+
+```js
+const keyprove = await mongoLogger.createKeyproveAuth({
+  storage,
+  adminToken: process.env.KEYPROVE_ADMIN_TOKEN,
+  expectedOrigin: 'https://api.example.com',
+  allowedAlgorithms: ['ml-dsa-65', 'ml-dsa-44', 'ecdsa-p256-sha256']
+});
+```
+
+KeyProve's built-in registration UI tries the permitted algorithms in order. If only classical authentication is available and the policy permits it, the UI warns the user and requests confirmation before enrollment. A post-quantum-only policy rejects registration on an unsupported browser. Custom clients may select any algorithm the server permits. Existing credentials remain bound to their registered algorithm; switching requires authorized enrollment of a new key pair. Keep ECDSA in the allowed list while migrating existing ECDSA credentials.
+
+Use `authMode: 'keyprove'` on protected routes and permit only ML-DSA algorithms to require post-quantum client authentication. In `both` mode, API-key authentication can still be accepted. `invalidSignatureFallback` is a separate, existing option for legacy request authentication; leave it at `'reject'` to reject invalid signatures rather than trying legacy authentication. Neither setting controls browser algorithm selection.
+
+For ML-DSA, use a current Node.js 24 LTS or newer with native ML-DSA and AKP JWK support, and browsers with compatible native Web Crypto support. Serve the updated KeyProve registration UI and browser assets together with the server. The host must also accommodate larger signatures (up to 6,172 Base64 characters for ML-DSA-87), public keys and key identifiers in HTTP headers, enrollment bodies, MongoDB records and logs. HTTPS remains required in deployment; post-quantum TLS is separate from request authentication.
+
+See [KeyProve](https://github.com/ashkiani/keyprove) for the complete configuration, migration instructions, browser requirements and security considerations.
+
 ## Reusable MongoDB storage and expiration (v1.2.0)
 
 Applications can reuse the existing legacy `keys` collection for KeyProve records:
